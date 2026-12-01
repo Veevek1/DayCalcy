@@ -41,6 +41,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -76,6 +77,9 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.ColorFilter
 
 class MainActivity : ComponentActivity() {
+    /** Goes up every time the app comes back to the screen (for example from system settings). */
+    var resumeTick by mutableIntStateOf(0)
+        private set
     private var openReminderRequest by mutableStateOf(false)
     private var openTrackersRequest by mutableStateOf(false)
     private var openTodosRequest by mutableStateOf(false)
@@ -226,13 +230,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumeTick++
         ReminderScheduler.rescheduleAll(this)
     }
 
     fun requestExactAlarmPermissionIfNeeded() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val alarm = getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
-            if (!alarm.canScheduleExactAlarms()) {
+            val prefs = getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            // Only the first time. After that the note in the reminder form lets the user decide.
+            if (!alarm.canScheduleExactAlarms() && !prefs.getBoolean("exact_alarm_prompted", false)) {
+                prefs.edit().putBoolean("exact_alarm_prompted", true).apply()
                 runCatching {
                     startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
                         data = android.net.Uri.parse("package:$packageName")
@@ -503,7 +511,12 @@ private fun loadThemeMode(context: Context): ThemeMode {
     // exactly once; subsequent DARK selections refer to the new charcoal theme.
     if (!prefs.getBoolean(THEME_MIGRATION_3439_KEY, false)) {
         val migratedLegacyPureDark = stored == "DARK"
-        if (migratedLegacyPureDark) prefs.edit().putString(THEME_KEY, ThemeMode.AMOLED.name).apply()
+        if (migratedLegacyPureDark) {
+            prefs.edit()
+                .putString(THEME_KEY, ThemeMode.AMOLED.name)
+                .putString(LAST_DARK_THEME_KEY, ThemeMode.AMOLED.name)
+                .apply()
+        }
         prefs.edit().putBoolean(THEME_MIGRATION_3439_KEY, true).apply()
         if (migratedLegacyPureDark) { DateReminderWidget.updateAll(context); TrackerWidgetProvider.updateAll(context) }
         return if (migratedLegacyPureDark) ThemeMode.AMOLED else when (stored) {
@@ -532,10 +545,8 @@ private fun resolveEffectiveThemeMode(
     if (!systemDark) return ThemeMode.LIGHT
 
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    return when (prefs.getString(LAST_DARK_THEME_KEY, ThemeMode.AMOLED.name)) {
-        ThemeMode.DARK.name -> ThemeMode.DARK
-        else -> ThemeMode.AMOLED
-    }
+    // System Default on a dark phone: Dark, unless the user has picked AMOLED themselves.
+    return if (prefs.getString(LAST_DARK_THEME_KEY, ThemeMode.DARK.name) == ThemeMode.AMOLED.name) ThemeMode.AMOLED else ThemeMode.DARK
 }
 
 private fun saveThemeMode(context: Context, mode: ThemeMode) {
@@ -640,7 +651,7 @@ private fun WidgetReminderChooser(
                 TopAppBar(
                     title = { Text(if (selectedType == "TRACKER") "Choose tracker" else "Choose reminder") },
                     navigationIcon = {
-                        IconButton(onClick = onCancel) { Text("✕") }
+                        IconButton(onClick = onCancel) { GlyphIcon(GlyphKind.CLOSE, stroke = 1.4.dp) }
                     },
                     actions = {
                         TextButton(
@@ -942,7 +953,7 @@ fun DayCalculatorApp(
                                 onClick = { navigateBack() },
                                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
-                                Text("←", style = MaterialTheme.typography.headlineMedium)
+                                GlyphIcon(GlyphKind.BACK, size = 24.dp, stroke = 1.6.dp)
                             }
                         }
                     },
@@ -1056,10 +1067,10 @@ fun DayCalculatorApp(
                                 )
                                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                                 val rememberedDarkVariant = remember(darkVariantRefresh) {
-                                    if (prefs.getString(LAST_DARK_THEME_KEY, ThemeMode.AMOLED.name) == ThemeMode.DARK.name) {
-                                        ThemeMode.DARK
-                                    } else {
+                                    if (prefs.getString(LAST_DARK_THEME_KEY, ThemeMode.DARK.name) == ThemeMode.AMOLED.name) {
                                         ThemeMode.AMOLED
+                                    } else {
+                                        ThemeMode.DARK
                                     }
                                 }
                                 Row(
@@ -1381,6 +1392,125 @@ private fun ThemeMode.label(full: Boolean = false): String = when (this) {
     ThemeMode.AMOLED -> "AMOLED"
 }
 
+/**
+ * Simple icons drawn as shapes instead of text characters. A character such as "←" is placed by the
+ * phone's font, so inside a round button it can sit off-centre on some devices and the press
+ * highlight then looks misplaced. A drawn icon is centred identically everywhere.
+ */
+internal enum class GlyphKind { BACK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE }
+
+@Composable
+internal fun GlyphIcon(kind: GlyphKind, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 24.dp, color: Color = LocalContentColor.current, stroke: androidx.compose.ui.unit.Dp = 2.dp) {
+    androidx.compose.foundation.Canvas(modifier.size(size)) {
+        val u = this.size.width / 24f
+        val strokeWidth = stroke.toPx()
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(
+            color = color,
+            start = androidx.compose.ui.geometry.Offset(x1 * u, y1 * u),
+            end = androidx.compose.ui.geometry.Offset(x2 * u, y2 * u),
+            strokeWidth = strokeWidth,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round
+        )
+        when (kind) {
+            GlyphKind.BACK -> { line(0.75f, 12f, 22.5f, 12f); line(5.85f, 6.9f, 0.75f, 12f); line(0.75f, 12f, 5.85f, 17.1f) }
+            GlyphKind.CHEVRON_LEFT -> { line(15f, 5f, 8f, 12f); line(8f, 12f, 15f, 19f) }
+            GlyphKind.CHEVRON_RIGHT -> { line(9f, 5f, 16f, 12f); line(16f, 12f, 9f, 19f) }
+            GlyphKind.CLOSE -> { line(6.7f, 6.7f, 17.3f, 17.3f); line(17.3f, 6.7f, 6.7f, 17.3f) }
+        }
+    }
+}
+
+/**
+ * Text label next to a Checkbox or RadioButton that can be tapped too. The press highlight is a soft
+ * rounded shape with room around the text, and the text stays exactly where it was.
+ */
+@Composable
+internal fun ClickableLabel(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        modifier = Modifier
+            .offset(x = (-6).dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp)
+    )
+}
+
+/** Something that would make a reminder late or invisible. Shared by the Date Reminder form and the To-do sheet. */
+internal enum class ReminderPermissionIssue { NOTIFICATIONS_OFF, EXACT_ALARMS_OFF }
+
+/** The most important permission problem right now (notifications first), or null when all is well. */
+internal fun reminderPermissionIssue(context: android.content.Context): ReminderPermissionIssue? {
+    val notifications = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    if (!notifications.areNotificationsEnabled()) return ReminderPermissionIssue.NOTIFICATIONS_OFF
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        val alarms = context.getSystemService(android.content.Context.ALARM_SERVICE) as android.app.AlarmManager
+        if (!alarms.canScheduleExactAlarms()) return ReminderPermissionIssue.EXACT_ALARMS_OFF
+    }
+    return null
+}
+
+internal fun openReminderPermissionSettings(context: android.content.Context, issue: ReminderPermissionIssue) {
+    val intent = when (issue) {
+        ReminderPermissionIssue.EXACT_ALARMS_OFF ->
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                    .setData(android.net.Uri.parse("package:${context.packageName}"))
+            } else null
+        ReminderPermissionIssue.NOTIFICATIONS_OFF ->
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+            } else {
+                android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(android.net.Uri.parse("package:${context.packageName}"))
+            }
+    } ?: return
+    if (context !is android.app.Activity) intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
+}
+
+/**
+ * Soft heads-up card shown in the reminder forms (never red: nothing here blocks Save).
+ * Notifications off uses the main text colour because reminders cannot show at all; exact alarms off is muted.
+ */
+@Composable
+internal fun ReminderPermissionNote(issue: ReminderPermissionIssue, onFix: () -> Unit) {
+    val (text, action, strong) = when (issue) {
+        ReminderPermissionIssue.NOTIFICATIONS_OFF ->
+            Triple("Notifications are off, so reminders can't show.", "Turn on", true)
+        ReminderPermissionIssue.EXACT_ALARMS_OFF ->
+            Triple("Reminders may arrive a few minutes late. Allow “Alarms & reminders” for on-time alerts.", "Allow", false)
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (strong) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = onFix) { Text(action) }
+        }
+    }
+}
+
+/** Makes a full-width item [amount] wider on both sides without changing the space it takes in the layout. */
+internal fun Modifier.bleedHorizontally(amount: androidx.compose.ui.unit.Dp): Modifier = this.layout { measurable, constraints ->
+    val extra = amount.roundToPx() * 2
+    val width = constraints.maxWidth
+    val placeable = measurable.measure(constraints.copy(minWidth = width + extra, maxWidth = width + extra))
+    layout(width, placeable.height) { placeable.place(-extra / 2, 0) }
+}
+
 @Composable
 internal fun DateSelector(
     title: String,
@@ -1397,7 +1527,11 @@ internal fun DateSelector(
         DateChoiceBox("Year", state.year?.toString() ?: "—", Modifier.weight(1.35f)) { dialog = "year" }
     }
     if (allowToday) {
-        TextButton(onClick = { onChanged(DateInputState.from(LocalDate.now())) }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+        TextButton(
+            onClick = { onChanged(DateInputState.from(LocalDate.now())) },
+            modifier = Modifier.offset(x = (-10).dp),
+            contentPadding = PaddingValues(horizontal = 10.dp)
+        ) {
             Text("Use Today")
         }
     }
@@ -1522,7 +1656,7 @@ fun AgeScreen(historyEntry: HistoryEntry? = null) {
     Spacer(Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(hasAgeAt, { hasAgeAt = it; calculated = false })
-        Text("Calculate age at a specific date")
+        ClickableLabel("Calculate age at a specific date") { hasAgeAt = !hasAgeAt; calculated = false }
     }
     if (hasAgeAt) DateSelector("Age at", ageAt, { ageAt = it; calculated = false }, allowToday = true)
     else TextButton(onClick = { ageAt = DateInputState.from(today); hasAgeAt = true }) { Text("Use today") }
@@ -1681,7 +1815,7 @@ private fun DurationCalculatorScreen(darkTheme: Boolean, historyEntry: HistoryEn
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked = breakEnabled, onCheckedChange = { breakEnabled = it; invalidate() })
-        Text("Add break")
+        ClickableLabel("Add break") { breakEnabled = !breakEnabled; invalidate() }
     }
 
     if (breakEnabled) {
@@ -1846,7 +1980,7 @@ fun DateDifferenceScreen(holidays: List<Holiday>, openSettings: () -> Unit, hist
                 invalidateResult()
             }
         )
-        Text("Include end date")
+        ClickableLabel("Include end date") { includeEnd = !includeEnd; invalidateResult() }
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1857,12 +1991,13 @@ fun DateDifferenceScreen(holidays: List<Holiday>, openSettings: () -> Unit, hist
                 invalidateResult()
             }
         )
-        Text("Count business days only")
+        ClickableLabel("Count business days only") { businessOnly = !businessOnly; invalidateResult() }
     }
 
     TextButton(
         onClick = openSettings,
-        contentPadding = PaddingValues(horizontal = 0.dp)
+        modifier = Modifier.offset(x = (-10).dp),
+        contentPadding = PaddingValues(horizontal = 10.dp)
     ) {
         Text("Holiday settings (${holidays.size})")
     }
@@ -2032,27 +2167,12 @@ private fun ValueTrackerScreen(historyEntry: HistoryEntry? = null, isTrackerEdit
     Text("Operation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     Row(verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected = add, onClick = { add = true; calculated = false })
-        Text("Add", modifier = Modifier.clickable { add = true; calculated = false })
+        ClickableLabel("Add") { add = true; calculated = false }
         Spacer(Modifier.width(18.dp))
         RadioButton(selected = !add, onClick = { add = false; calculated = false })
-        Text("Subtract", modifier = Modifier.clickable { add = false; calculated = false })
+        ClickableLabel("Subtract") { add = false; calculated = false }
     }
     Spacer(Modifier.height(4.dp))
-    OutlinedTextField(
-        value = startingValue,
-        onValueChange = { startingValue = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.let { v -> if (v.count { c -> c == '.' } <= 1 && v.drop(1).none { c -> c == '-' }) v else startingValue }; calculated = false },
-        label = { Text("Starting value (optional)") },
-        placeholder = { Text("Leave blank to start from zero") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        modifier = Modifier.fillMaxWidth()
-    )
-    val startingValueInvalid = startingValue.isNotBlank() && (startingValue.toDoubleOrNull()?.isFinite() != true)
-    if (startingValueInvalid) {
-        Spacer(Modifier.height(4.dp))
-        ErrorText("Enter a valid starting value.")
-    }
-    Spacer(Modifier.height(10.dp))
     Box(Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = if (frequency == "Every few days") "Custom interval" else frequency,
@@ -2112,6 +2232,21 @@ private fun ValueTrackerScreen(historyEntry: HistoryEntry? = null, isTrackerEdit
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth()
         )
+    }
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(
+        value = startingValue,
+        onValueChange = { startingValue = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.let { v -> if (v.count { c -> c == '.' } <= 1 && v.drop(1).none { c -> c == '-' }) v else startingValue }; calculated = false },
+        label = { Text("Starting value (optional)") },
+        placeholder = { Text("Leave blank to start from zero") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = Modifier.fillMaxWidth()
+    )
+    val startingValueInvalid = startingValue.isNotBlank() && (startingValue.toDoubleOrNull()?.isFinite() != true)
+    if (startingValueInvalid) {
+        Spacer(Modifier.height(4.dp))
+        ErrorText("Enter a valid starting value.")
     }
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -2257,14 +2392,14 @@ private fun ValueTrackerScreen(historyEntry: HistoryEntry? = null, isTrackerEdit
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Row(
-                                        Modifier.weight(1f).clickable { adjustmentAdd = true },
+                                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { adjustmentAdd = true },
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         RadioButton(selected = adjustmentAdd, onClick = { adjustmentAdd = true })
                                         Text("Increase")
                                     }
                                     Row(
-                                        Modifier.weight(1f).clickable { adjustmentAdd = false },
+                                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { adjustmentAdd = false },
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         RadioButton(selected = !adjustmentAdd, onClick = { adjustmentAdd = false })
@@ -2382,7 +2517,9 @@ private fun ValueTrackerScreen(historyEntry: HistoryEntry? = null, isTrackerEdit
                                 Checkbox(checked = savedTrackerTargetDate != null, onCheckedChange = { enabled ->
                                     savedTrackerTargetDate = if (enabled) LocalDate.now() else null
                                 })
-                                Text("Set target date (optional)")
+                                ClickableLabel("Set target date (optional)") {
+                                    savedTrackerTargetDate = if (savedTrackerTargetDate == null) LocalDate.now() else null
+                                }
                             }
                             savedTrackerTargetDate?.let { selectedDate ->
                                 DateSelector(
@@ -2450,11 +2587,11 @@ fun AddSubtractScreen(holidays: List<Holiday>, openSettings: () -> Unit, history
         AmountField("Days", days, { days = it; calculated = false }, Modifier.weight(1f))
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(add, { add = true; calculated = false }); Text("Add")
-        Spacer(Modifier.width(10.dp)); RadioButton(!add, { add = false; calculated = false }); Text("Subtract")
+        RadioButton(add, { add = true; calculated = false }); ClickableLabel("Add") { add = true; calculated = false }
+        Spacer(Modifier.width(10.dp)); RadioButton(!add, { add = false; calculated = false }); ClickableLabel("Subtract") { add = false; calculated = false }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(business, { business = it; calculated = false }); Text("Apply weeks/days as business days") }
-    TextButton(onClick = openSettings, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Holiday settings (${holidays.size})") }
+    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(business, { business = it; calculated = false }); ClickableLabel("Apply weeks/days as business days") { business = !business; calculated = false } }
+    TextButton(onClick = openSettings, modifier = Modifier.offset(x = (-10).dp), contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Holiday settings (${holidays.size})") }
 
     val date = start.toDate()
     val y = years.toLongOrNull() ?: 0L; val m = months.toLongOrNull() ?: 0L; val w = weeks.toLongOrNull() ?: 0L; val d = days.toLongOrNull() ?: 0L
@@ -2536,11 +2673,11 @@ fun DayCounterScreen(holidays: List<Holiday>, openSettings: () -> Unit, historyE
     Spacer(Modifier.height(8.dp))
     AmountField("Number of days", amount, { amount = it; calculated = false }, Modifier.fillMaxWidth())
     Row(verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(add, { add = true; calculated = false }); Text("Add")
-        Spacer(Modifier.width(10.dp)); RadioButton(!add, { add = false; calculated = false }); Text("Subtract")
+        RadioButton(add, { add = true; calculated = false }); ClickableLabel("Add") { add = true; calculated = false }
+        Spacer(Modifier.width(10.dp)); RadioButton(!add, { add = false; calculated = false }); ClickableLabel("Subtract") { add = false; calculated = false }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(business, { business = it; calculated = false }); Text("Count business days only") }
-    TextButton(onClick = openSettings, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Holiday settings (${holidays.size})") }
+    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(business, { business = it; calculated = false }); ClickableLabel("Count business days only") { business = !business; calculated = false } }
+    TextButton(onClick = openSettings, modifier = Modifier.offset(x = (-10).dp), contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Holiday settings (${holidays.size})") }
 
     val date = start.toDate(); val n = amount.toLongOrNull()
     val counterValid = date != null && n != null && n <= MAX_INPUT_AMOUNT
@@ -2842,32 +2979,38 @@ private fun DateReminderScreen(
                             )
                         }
                         Text(reminder.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(formatDate(reminder.date), style = MaterialTheme.typography.bodyMedium)
+                        // The date line carries the weekday. "Next" is only shown when it differs from the saved date.
+                        val nextDate = reminderTarget(reminder, LocalDateTime.now()).toLocalDate()
+                        val weekday = weekdayText(reminder)
+                        val showNext = reminder.repeats && nextDate != reminder.date
                         Text(
-                            if (reminder.repeats && reminder.interval > 1) "Custom" else when (reminder.repeat) { ReminderRepeat.NONE -> "One-time"; ReminderRepeat.DAILY -> "Daily"; ReminderRepeat.WEEKLY -> "Weekly"; ReminderRepeat.MONTHLY -> "Monthly"; ReminderRepeat.YEARLY -> "Yearly" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            if (showNext) formatDate(reminder.date) else "${formatDate(reminder.date)} • $weekday",
+                            style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            "🔔 ${formattedTime(reminder.time)}",
+                            "🔔 ${formattedTime(reminder.time)}" + if (reminder.repeats) " • ${reminder.repeatText}" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (showNext) {
+                            Text(
+                                "Next: ${formatDate(nextDate)} • $weekday",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
                             countdownText(reminder),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            if (reminder.repeats) {
-                                val next = reminderTarget(reminder, LocalDateTime.now())
-                                "${reminder.repeatText} • Next: ${formatDate(next.toLocalDate())} • ${weekdayText(reminder)}"
-                            } else {
-                                "${totalDaysText(reminder)} • ${weekdayText(reminder)}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (!reminder.repeats) {
+                            Text(
+                                totalDaysText(reminder),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         TextButton(onClick = { openEditForm(reminder) }) { Text("Edit") }
@@ -2957,6 +3100,7 @@ private fun DateReminderScreen(
                                 onValueChange = { value -> intervalText = value.filter { it.isDigit() }.take(2) },
                                 label = { Text("Every") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
                                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
                                 modifier = Modifier.width(96.dp)
                             )
@@ -3011,13 +3155,22 @@ private fun DateReminderScreen(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
-                    reminderValidationMessage()?.let { message ->
+                    // One message at a time: a blocking warning first, otherwise a permission heads-up.
+                    val validationMessage = reminderValidationMessage()
+                    if (validationMessage != null) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "⚠ $message",
+                            "⚠ $validationMessage",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
+                    } else {
+                        val resumeTick = activity?.resumeTick ?: 0
+                        val permissionIssue = remember(resumeTick) { reminderPermissionIssue(context) }
+                        permissionIssue?.let { issue ->
+                            Spacer(Modifier.height(8.dp))
+                            ReminderPermissionNote(issue) { openReminderPermissionSettings(context, issue) }
+                        }
                     }
                 }
             },
@@ -3132,7 +3285,7 @@ private fun CalendarScreen(
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { moveMonth(-1) }) { Text("‹", style = MaterialTheme.typography.headlineMedium) }
+                IconButton(onClick = { moveMonth(-1) }) { GlyphIcon(GlyphKind.CHEVRON_LEFT) }
                 Text(
                     month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())),
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable {
@@ -3143,7 +3296,7 @@ private fun CalendarScreen(
                     fontWeight = FontWeight.Bold,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
-                IconButton(onClick = { moveMonth(1) }) { Text("›", style = MaterialTheme.typography.headlineMedium) }
+                IconButton(onClick = { moveMonth(1) }) { GlyphIcon(GlyphKind.CHEVRON_RIGHT) }
             }
             Row(Modifier.fillMaxWidth()) {
                 listOf("M","T","W","T","F","S","S").forEach {
@@ -3221,9 +3374,9 @@ private fun CalendarScreen(
             text = {
                 Column {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { pickerYear-- }) { Text("‹", style = MaterialTheme.typography.headlineSmall) }
+                        IconButton(onClick = { pickerYear-- }) { GlyphIcon(GlyphKind.CHEVRON_LEFT) }
                         Text(pickerYear.toString(), Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { pickerYear++ }) { Text("›", style = MaterialTheme.typography.headlineSmall) }
+                        IconButton(onClick = { pickerYear++ }) { GlyphIcon(GlyphKind.CHEVRON_RIGHT) }
                     }
                     Spacer(Modifier.height(6.dp))
                     for (row in 0 until 4) {
@@ -3288,8 +3441,8 @@ private fun CalendarScreen(
                     selectedReminders.forEach { reminder ->
                         TextButton(
                             onClick = { onOpenReminder(reminder.id) },
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(vertical = 5.dp, horizontal = 0.dp)
+                            modifier = Modifier.fillMaxWidth().bleedHorizontally(8.dp),
+                            contentPadding = PaddingValues(vertical = 5.dp, horizontal = 8.dp)
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -3321,8 +3474,8 @@ private fun CalendarScreen(
                     selectedHistory.take(3).forEach { entry ->
                         TextButton(
                             onClick = { onOpenHistory(entry) },
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(vertical = 5.dp, horizontal = 0.dp)
+                            modifier = Modifier.fillMaxWidth().bleedHorizontally(8.dp),
+                            contentPadding = PaddingValues(vertical = 5.dp, horizontal = 8.dp)
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("•", color = historyDotColor, fontWeight = FontWeight.Bold)
@@ -3335,7 +3488,11 @@ private fun CalendarScreen(
                         }
                     }
                     if (selectedHistory.size > 3) {
-                        TextButton(onClick = { onOpenHistory(null) }, contentPadding = PaddingValues(vertical = 3.dp, horizontal = 0.dp)) {
+                        TextButton(
+                            onClick = { onOpenHistory(null) },
+                            modifier = Modifier.offset(x = (-10).dp),
+                            contentPadding = PaddingValues(vertical = 3.dp, horizontal = 10.dp)
+                        ) {
                             Text("View all history")
                         }
                     }
@@ -3378,6 +3535,20 @@ private fun TrackerProgressRow(label: String, progress: Float) {
     )
 }
 
+/** Muted line under a Saved Tracker progress bar (remaining value or days left). */
+@Composable
+private fun TrackerFooter(text: String?) {
+    if (text == null) return
+    Text(
+        text,
+        modifier = Modifier.fillMaxWidth(),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
 @Composable
 private fun TrackersScreen(onCreate: () -> Unit, onOpen: (SavedTracker) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -3411,8 +3582,9 @@ private fun TrackersScreen(onCreate: () -> Unit, onOpen: (SavedTracker) -> Unit)
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    // Header: name on the left, the projected value (small label above the number) on the right.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -3427,48 +3599,80 @@ private fun TrackersScreen(onCreate: () -> Unit, onOpen: (SavedTracker) -> Unit)
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(12.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        Column(Modifier.widthIn(max = 220.dp), horizontalAlignment = Alignment.End) {
                             Text(
                                 "Projected value",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                             Text(
                                 snapshot.formattedValue(),
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
+                    // One muted line for the date range and the goal. The goal date is shown only here.
                     val dateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.getDefault())
-                    val dateSummary = listOfNotNull(
-                        snapshot.startDate?.let { "Start: ${it.format(dateFormatter)}" },
-                        snapshot.targetDate?.let { "Goal date: ${it.format(dateFormatter)}" }
-                    ).joinToString("  ·  ")
-                    if (dateSummary.isNotBlank()) {
-                        Text(
-                            dateSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val shortFormatter = DateTimeFormatter.ofPattern("dd MMM", Locale.getDefault())
+                    val startDate = snapshot.startDate
+                    val goalDate = snapshot.targetDate
+                    val rangeText = when {
+                        startDate != null && goalDate != null ->
+                            if (startDate.year == goalDate.year) "${startDate.format(shortFormatter)} → ${goalDate.format(dateFormatter)}"
+                            else "${startDate.format(dateFormatter)} → ${goalDate.format(dateFormatter)}"
+                        startDate != null -> "Start: ${startDate.format(dateFormatter)}"
+                        goalDate != null -> "Goal date: ${goalDate.format(dateFormatter)}"
+                        else -> null
                     }
-                    snapshot.targetValue?.let { target ->
-                        Text(
-                            "Goal: ${formatTrackerNumber(target)}${if (snapshot.unit.isBlank()) "" else " ${snapshot.unit}"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val goalText = snapshot.targetValue?.let { target ->
+                        "Goal: ${formatTrackerNumber(target)}${if (snapshot.unit.isBlank()) "" else " ${snapshot.unit}"}"
                     }
+                    val summary = listOfNotNull(rangeText, goalText).joinToString("  ·  ")
+
                     val valueProgress = snapshot.valueProgress
                     val timeProgress = snapshot.timeProgress
+                    val valueFooter = snapshot.targetValue?.let { target ->
+                        val remaining = kotlin.math.abs(target - snapshot.currentValue)
+                        if (snapshot.valueTargetReached) "Value target reached"
+                        else "${formatTrackerNumber(remaining)}${if (snapshot.unit.isBlank()) "" else " ${snapshot.unit}"} remaining"
+                    }
+                    val timeFooter = snapshot.targetDate?.let { target ->
+                        val daysLeft = ChronoUnit.DAYS.between(LocalDate.now(), target)
+                        when {
+                            snapshot.dateTargetReached || daysLeft <= 0L -> "Goal date reached"
+                            daysLeft == 1L -> "1 day left"
+                            else -> "$daysLeft days left"
+                        }
+                    }
+                    val hasProgress = valueProgress != null || timeProgress != null
+
+                    if (hasProgress) {
+                        if (summary.isNotBlank()) {
+                            Text(
+                                summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                    } else if (summary.isNotBlank()) {
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Progress: both bars side by side, each with its own remaining figure underneath.
                     if (valueProgress != null && timeProgress != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -3477,44 +3681,22 @@ private fun TrackersScreen(onCreate: () -> Unit, onOpen: (SavedTracker) -> Unit)
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 TrackerProgressRow("Value progress", valueProgress)
-                                snapshot.targetValue?.let { target ->
-                                    val remaining = kotlin.math.abs(target - snapshot.currentValue)
-                                    Text(
-                                        if (snapshot.valueTargetReached) "Value target reached" else "${formatTrackerNumber(remaining)}${if (snapshot.unit.isBlank()) "" else " ${snapshot.unit}"} remaining",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                TrackerFooter(valueFooter)
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 TrackerProgressRow("Time progress", timeProgress)
-                                snapshot.targetDate?.let { targetDate ->
-                                    Text(
-                                        if (snapshot.dateTargetReached) "Goal date reached" else "Goal date: ${targetDate.format(dateFormatter)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                TrackerFooter(timeFooter)
                             }
                         }
                     } else if (valueProgress != null) {
-                        TrackerProgressRow("Value progress", valueProgress)
-                        snapshot.targetValue?.let { target ->
-                            val remaining = kotlin.math.abs(target - snapshot.currentValue)
-                            Text(
-                                if (snapshot.valueTargetReached) "Value target reached" else "${formatTrackerNumber(remaining)}${if (snapshot.unit.isBlank()) "" else " ${snapshot.unit}"} remaining",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            TrackerProgressRow("Value progress", valueProgress)
+                            TrackerFooter(valueFooter)
                         }
                     } else if (timeProgress != null) {
-                        TrackerProgressRow("Time progress", timeProgress)
-                        snapshot.targetDate?.let { targetDate ->
-                            Text(
-                                if (snapshot.dateTargetReached) "Goal date reached" else "Goal date: ${targetDate.format(dateFormatter)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            TrackerProgressRow("Time progress", timeProgress)
+                            TrackerFooter(timeFooter)
                         }
                     }
                     if (snapshot.startDate != null && snapshot.targetDate?.isBefore(snapshot.startDate) == true) {
@@ -3524,7 +3706,13 @@ private fun TrackersScreen(onCreate: () -> Unit, onOpen: (SavedTracker) -> Unit)
                             color = MaterialTheme.colorScheme.error
                         )
                     }
-                    Text("Tap to view or edit details", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "Tap to view or edit details",
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -3820,6 +4008,23 @@ private fun AboutDialog(darkTheme: Boolean, onDismiss: () -> Unit, onOpenChangel
 @Composable
 private fun ChangelogScreen() {
     val entries = listOf(
+        "3.44.3" to listOf(
+            "Improvements" to listOf(
+                "Cleaner Saved Tracker and reminder cards.",
+                "Value Tracker: Frequency now sits above Starting value.",
+                "Roomier tap highlights, and arrows and icons that look the same on every phone.",
+                "The To-do widget's empty message is now centered and follows the app's theme.",
+                "System Default on a dark phone now uses Dark. AMOLED is used only if you pick it.",
+                "Reminder forms now tell you when notifications or exact alarms are off."
+            ),
+            "Fixes" to listOf(
+                "The To-do popup now follows your Light, Dark and AMOLED theme.",
+                "Fixed the text cursor staying on screen when setting a reminder in the To-do popup.",
+                "Fixed the “Reminder date” title being hard to read.",
+                "Fixed the back button highlight sitting off-centre on some phones.",
+                "Fixed the Year Progress widget caption using the wrong colour when the app and phone themes differ."
+            )
+        ),
         "3.44.2" to listOf(
             "New" to listOf(
                 "One resizable widget for a reminder or a tracker. Stretch it from 2 to 4 cells wide. Your existing widgets keep working.",

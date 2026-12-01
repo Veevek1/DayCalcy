@@ -384,6 +384,9 @@ internal object TodoWidget {
         val fg = if (dark) AndroidColor.rgb(245, 245, 245) else AndroidColor.rgb(17, 17, 17)
         views.setInt(R.id.todo_widget_root, "setBackgroundResource", if (dark) R.drawable.widget_background_dark else R.drawable.widget_background_light)
         views.setTextColor(R.id.todo_title, fg)
+        // The empty message follows the app's Light/Dark setting like the rest of the widget, not the phone's.
+        views.setTextColor(R.id.todo_empty_title, fg)
+        views.setTextColor(R.id.todo_empty_hint, if (dark) AndroidColor.rgb(170, 170, 170) else AndroidColor.rgb(100, 100, 100))
         val all = TodoStore.displayOrder(TodoStore.load(context))
         views.setTextViewText(R.id.todo_title, "${all.size} TO-DOS")
         views.setInt(R.id.todo_add, "setBackgroundResource", if (dark) R.drawable.todo_add_button else R.drawable.todo_add_button_light)
@@ -464,10 +467,14 @@ private class TodoRemoteViewsFactory(private val context: Context, private val w
         } else item.text
         row.setTextViewText(R.id.todo_item_text, displayText)
         row.setTextColor(R.id.todo_item_text, if (item.done) secondary else fg)
+        // Set both ways so a recycled row never keeps the size from the other widget size.
         if (roomy) {
             // Plenty of room: bigger text and longer task names are no longer cut off after two lines.
             row.setTextViewTextSize(R.id.todo_item_text, android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
             row.setInt(R.id.todo_item_text, "setMaxLines", 4)
+        } else {
+            row.setTextViewTextSize(R.id.todo_item_text, android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            row.setInt(R.id.todo_item_text, "setMaxLines", 2)
         }
         // Use pre-coloured resources so RemoteViews never needs a no-argument
         // clearColorFilter call (which RemoteViews.setInt cannot represent).
@@ -494,6 +501,9 @@ private class TodoRemoteViewsFactory(private val context: Context, private val w
             if (roomy) {
                 row.setTextViewTextSize(R.id.todo_item_reminder, android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
                 row.setInt(R.id.todo_item_reminder, "setMaxLines", 2)
+            } else {
+                row.setTextViewTextSize(R.id.todo_item_reminder, android.util.TypedValue.COMPLEX_UNIT_SP, 9f)
+                row.setInt(R.id.todo_item_reminder, "setMaxLines", 1)
             }
             row.setTextColor(R.id.todo_item_reminder, reminderColor)
             row.setInt(R.id.todo_item_reminder_icon, "setColorFilter", reminderColor)
@@ -834,22 +844,26 @@ private fun TodoRow(
                     contentDescription = if (item.done) "Mark as not done" else "Mark as done"
                 }
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (item.done) Modifier.background(Color(0xFF69D38A))
-                            else Modifier.border(2.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (item.done) {
-                        Text("✓", color = Color(0xFF111111), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    }
+                if (item.done) {
+                    // Same green check circle the To-do widget uses, drawn as a vector so it is
+                    // identical on every phone. The icon's circle fills 20 of its 24 units, so it is
+                    // drawn at 29dp to come out the same 24dp size as the open circle.
+                    Icon(
+                        painterResource(R.drawable.ic_todo_done),
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(29.dp)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .border(2.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+                    )
                 }
             }
-            Column(Modifier.weight(1f).clickable(onClick = onEdit).padding(vertical = 14.dp, horizontal = 4.dp)) {
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(onClick = onEdit).padding(vertical = 14.dp, horizontal = 4.dp)) {
                 Text(
                     item.text,
                     style = MaterialTheme.typography.bodyLarge,
@@ -868,7 +882,7 @@ private fun TodoRow(
                 }
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(48.dp).semantics { contentDescription = "Delete task" }) {
-                Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                GlyphIcon(GlyphKind.CLOSE, stroke = 1.4.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

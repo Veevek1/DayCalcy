@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.44.3
+
+### Improvements
+- Cleaner Saved Tracker and reminder cards.
+- Value Tracker: Frequency now sits above Starting value.
+- Roomier tap highlights, and arrows and icons that look the same on every phone.
+- The To-do widget's empty message is now centered and follows the app's theme.
+- System Default on a dark phone now uses Dark. AMOLED is used only if you pick it.
+- Reminder forms now tell you when notifications or exact alarms are off.
+
+### Fixes
+- The To-do popup now follows your Light, Dark and AMOLED theme.
+- Fixed the text cursor staying on screen when setting a reminder in the To-do popup.
+- Fixed the "Reminder date" title being hard to read.
+- Fixed the back button highlight sitting off-centre on some phones.
+- Fixed the Year Progress widget caption using the wrong colour when the app and phone themes differ.
+
 ## 3.44.2
 
 ### New

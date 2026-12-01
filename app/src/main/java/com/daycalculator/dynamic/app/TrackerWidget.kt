@@ -102,7 +102,10 @@ open class TrackerWidgetProvider : AppWidgetProvider() {
                 views.setViewVisibility(R.id.tracker_widget_value_progress_group, android.view.View.GONE)
                 views.setViewVisibility(R.id.tracker_widget_time_progress_group, android.view.View.GONE)
                 views.setViewVisibility(R.id.tracker_widget_ring, android.view.View.GONE)
+                // The empty right-hand column would still take half the width and cut "Choose a tracker".
+                views.setViewVisibility(R.id.tracker_widget_right_column, android.view.View.GONE)
             } else {
+                views.setViewVisibility(R.id.tracker_widget_right_column, android.view.View.VISIBLE)
                 val snapshot = calculateTrackerSnapshot(tracker.payload)
                 val currentText = snapshot.formattedValue()
                 views.setTextViewText(R.id.tracker_widget_name, tracker.name)

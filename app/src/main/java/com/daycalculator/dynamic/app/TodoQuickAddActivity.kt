@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -57,6 +58,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
@@ -72,6 +74,7 @@ import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
@@ -102,6 +105,15 @@ internal data class PendingTodoReminder(
 
 /** A lightweight dialog Activity: the launcher (or the app) remains visible and dimmed behind it. */
 class TodoQuickAddActivity : ComponentActivity() {
+    /** Goes up every time the popup comes back to the screen (for example from system settings). */
+    var resumeTick by mutableIntStateOf(0)
+        private set
+
+    override fun onResume() {
+        super.onResume()
+        resumeTick++
+    }
+
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -116,7 +128,10 @@ class TodoQuickAddActivity : ComponentActivity() {
     private fun promptExactAlarmIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val alarm = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
-            if (!alarm.canScheduleExactAlarms()) {
+            val prefs = getSharedPreferences("day_calculator_settings", MODE_PRIVATE)
+            // Only the first time. After that the note in the reminder sheet lets the user decide.
+            if (!alarm.canScheduleExactAlarms() && !prefs.getBoolean("exact_alarm_prompted", false)) {
+                prefs.edit().putBoolean("exact_alarm_prompted", true).apply()
                 runCatching {
                     startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
                         data = android.net.Uri.parse("package:$packageName")
@@ -137,17 +152,26 @@ class TodoQuickAddActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
 
-        val dark = when (getSharedPreferences("day_calculator_settings", MODE_PRIVATE)
-            .getString("theme_mode", "SYSTEM")) {
+        val themePrefs = getSharedPreferences("day_calculator_settings", MODE_PRIVATE)
+        val themeMode = themePrefs.getString("theme_mode", "SYSTEM")
+        val phoneDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val dark = when (themeMode) {
             "LIGHT" -> false
             "DARK", "AMOLED" -> true
-            else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            else -> phoneDark
         }
-        val amoled = getSharedPreferences("day_calculator_settings", MODE_PRIVATE)
-            .getString("theme_mode", "SYSTEM") == "AMOLED"
-        val panel = if (dark) Color(0xFF202020) else Color(0xFFF7F7F7)
-        val field = if (dark) Color(0xFF353535) else Color(0xFFEAEAEA)
+        // Same rule as the app: System Default on a dark phone is Dark unless the user picked AMOLED.
+        val amoled = when (themeMode) {
+            "AMOLED" -> true
+            "DARK", "LIGHT" -> false
+            else -> phoneDark && themePrefs.getString("last_manual_dark_theme", "DARK") == "AMOLED"
+        }
+        // Same surfaces as the app's own dialogs: the sheet is the dialog colour and the input
+        // field is the plain surface (pure black on AMOLED, charcoal on Dark, white on Light).
+        val popupScheme = todoPopupColorScheme(dark, amoled)
+        val panel = popupScheme.surfaceContainerHigh
+        val field = popupScheme.surface
         val foreground = if (dark) Color(0xFFF5F5F5) else Color(0xFF202020)
         val muted = if (dark) Color(0xFFBDBDBD) else Color(0xFF666666)
         val accent = Color(0xFF4CAF50)
@@ -183,7 +207,14 @@ class TodoQuickAddActivity : ComponentActivity() {
                 if (!visibleState.currentState && !visibleState.targetState) finish()
             }
             fun close() { keyboard?.hide(); visibleState.targetState = false }
-            fun openSchedule() { keyboard?.hide(); scheduleState.targetState = true }
+            val focusManager = LocalFocusManager.current
+            fun openSchedule() {
+                // Drop focus from the task field so its cursor and the teardrop handle disappear
+                // instead of staying on screen over the Schedule sheet.
+                focusManager.clearFocus()
+                keyboard?.hide()
+                scheduleState.targetState = true
+            }
             fun closeSchedule() { scheduleState.targetState = false }
             BackHandler { if (scheduleState.targetState) closeSchedule() else close() }
             val scrimAlpha by animateFloatAsState(
@@ -243,12 +274,14 @@ class TodoQuickAddActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Cancel", color = accent, fontSize = 16.sp, modifier = Modifier
-                            .clickable { close() }.padding(vertical = 8.dp), fontWeight = FontWeight.Medium)
+                            .offset(x = (-8).dp).clip(RoundedCornerShape(20.dp))
+                            .clickable { close() }.padding(horizontal = 8.dp, vertical = 8.dp), fontWeight = FontWeight.Medium)
                         Text(if (editingId >= 0L) "Edit To-Do" else "New To-Do", color = foreground, fontSize = 18.sp, fontWeight = FontWeight.Medium)
                         Text(
                             "Save", color = if (editingId >= 0L || task.text.isNotBlank()) accent else muted,
                             fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.clickable(enabled = editingId >= 0L || task.text.isNotBlank()) { save() }.padding(vertical = 8.dp)
+                            modifier = Modifier.offset(x = 8.dp).clip(RoundedCornerShape(20.dp))
+                                .clickable(enabled = editingId >= 0L || task.text.isNotBlank()) { save() }.padding(horizontal = 8.dp, vertical = 8.dp)
                         )
                     }
                     Row(
@@ -316,10 +349,11 @@ class TodoQuickAddActivity : ComponentActivity() {
                     initial = pending,
                     dark = dark,
                     panel = panel,
-                    field = field,
                     foreground = foreground,
                     muted = muted,
                     accent = accent,
+                    permissionIssue = remember(resumeTick) { reminderPermissionIssue(this@TodoQuickAddActivity) },
+                    onFixPermission = { issue -> openReminderPermissionSettings(this@TodoQuickAddActivity, issue) },
                     onCancel = { closeSchedule() },
                     onSave = { value ->
                         requestNotificationPermissionIfNeeded()
@@ -382,10 +416,11 @@ private fun TodoScheduleSheet(
     initial: PendingTodoReminder?,
     dark: Boolean,
     panel: Color,
-    field: Color,
     foreground: Color,
     muted: Color,
     accent: Color,
+    permissionIssue: ReminderPermissionIssue?,
+    onFixPermission: (ReminderPermissionIssue) -> Unit,
     onCancel: () -> Unit,
     onSave: (PendingTodoReminder) -> Unit
 ) {
@@ -439,6 +474,7 @@ private fun TodoScheduleSheet(
         modifier = Modifier.fillMaxWidth()
             .clickable(interactionSource = noRipple, indication = null) { },
         color = panel,
+        contentColor = foreground,
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
@@ -453,22 +489,22 @@ private fun TodoScheduleSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("Cancel", color = accent, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable { onCancel() }.padding(vertical = 8.dp))
+                    modifier = Modifier.offset(x = (-8).dp).clip(RoundedCornerShape(20.dp))
+                        .clickable { onCancel() }.padding(horizontal = 8.dp, vertical = 8.dp))
                 Text("Schedule reminder", color = foreground, fontSize = 18.sp, fontWeight = FontWeight.Medium)
                 Text("Save", color = if (message == null) accent else muted, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable(enabled = message == null) {
+                    modifier = Modifier.offset(x = 8.dp).clip(RoundedCornerShape(20.dp)).clickable(enabled = message == null) {
                         val chosen = date
                         val every = intervalValue
                         if (validationMessage(LocalDateTime.now()) == null && chosen != null && every != null) {
                             onSave(PendingTodoReminder(chosen, time, repeat, every))
                         }
-                    }.padding(vertical = 8.dp))
+                    }.padding(horizontal = 8.dp, vertical = 8.dp))
             }
             Spacer(Modifier.height(12.dp))
             Column(
                 Modifier.fillMaxWidth()
-                    .background(field, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 DateSelector("Reminder date", dateState, { dateState = it }, allowToday = true)
                 Spacer(Modifier.height(8.dp))
@@ -527,6 +563,7 @@ private fun TodoScheduleSheet(
                             onValueChange = { value -> intervalText = value.filter { it.isDigit() }.take(2) },
                             label = { Text("Every") },
                             singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                             modifier = Modifier.width(96.dp).onFocusEvent { state ->
                                 if (state.isFocused) {
@@ -586,13 +623,19 @@ private fun TodoScheduleSheet(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                message?.let {
+                // One message at a time: a blocking warning first, otherwise a permission heads-up.
+                if (message != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "⚠ $it",
+                        "⚠ $message",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
+                } else {
+                    permissionIssue?.let { issue ->
+                        Spacer(Modifier.height(8.dp))
+                        ReminderPermissionNote(issue) { onFixPermission(issue) }
+                    }
                 }
             }
         }

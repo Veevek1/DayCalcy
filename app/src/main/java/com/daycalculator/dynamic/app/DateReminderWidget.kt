@@ -600,6 +600,61 @@ open class DateReminderWidget : AppWidgetProvider() {
             return bitmap
         }
 
+        /**
+         * Empty state, same pattern as the tracker widget: a short muted line above, the main text below
+         * (shrinks to fit one line) and the full width, because the ring is hidden and its space released.
+         */
+        private fun showEmptyState(views: RemoteViews, label: String, title: String) {
+            for (id in intArrayOf(
+                R.id.widget_title, R.id.widget_date, R.id.widget_countdown, R.id.widget_total_days,
+                R.id.widget_small_days, R.id.widget_year_ends_label, R.id.widget_ring
+            )) {
+                views.setViewVisibility(id, android.view.View.GONE)
+            }
+            views.setTextViewText(R.id.widget_empty_label, label)
+            views.setViewVisibility(R.id.widget_empty_label, android.view.View.VISIBLE)
+            views.setTextViewText(R.id.widget_empty_title, title)
+            views.setViewVisibility(R.id.widget_empty_title, android.view.View.VISIBLE)
+            views.setViewPadding(R.id.widget_content, 0, 0, 0, 0)
+        }
+
+        /**
+         * Undo everything showEmptyState() changed. Launchers re-apply a RemoteViews onto the
+         * already-inflated widget when the layout id is unchanged, so a GONE/VISIBLE left over
+         * from the "Tap to configure" state would otherwise stay after a reminder is chosen.
+         */
+        private fun resetEmptyState(context: Context, views: RemoteViews, layoutId: Int) {
+            views.setViewVisibility(R.id.widget_empty_label, android.view.View.GONE)
+            views.setTextViewText(R.id.widget_empty_label, "")
+            views.setViewVisibility(R.id.widget_empty_title, android.view.View.GONE)
+            views.setTextViewText(R.id.widget_empty_title, "")
+            views.setViewVisibility(R.id.widget_title, android.view.View.VISIBLE)
+            views.setViewVisibility(R.id.widget_date, android.view.View.VISIBLE)
+            views.setViewVisibility(R.id.widget_countdown, android.view.View.VISIBLE)
+            val endPaddingDp = when (layoutId) {
+                R.layout.widget_date_reminder_small -> 36f
+                R.layout.widget_date_reminder_row -> 40f
+                R.layout.widget_date_reminder_wide -> 52f
+                else -> 0f
+            }
+            val endPaddingPx = android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_DIP,
+                endPaddingDp,
+                context.resources.displayMetrics
+            ).toInt()
+            views.setViewPadding(R.id.widget_content, 0, 0, endPaddingPx, 0)
+            // Text sizes changed later for Year Progress (title 18sp) and the medium wide widget
+            // (countdown 13sp) must also go back to the layout defaults.
+            val (titleSp, countdownSp) = when (layoutId) {
+                R.layout.widget_date_reminder_small -> 14f to 14f
+                R.layout.widget_date_reminder_row -> 14f to 15f
+                R.layout.widget_date_reminder_wide -> 16f to 14f
+                else -> 14f to 14f
+            }
+            views.setTextViewTextSize(R.id.widget_title, android.util.TypedValue.COMPLEX_UNIT_SP, titleSp)
+            views.setTextViewTextSize(R.id.widget_countdown, android.util.TypedValue.COMPLEX_UNIT_SP, countdownSp)
+        }
+
         private fun applyWidgetPalette(context: Context, views: RemoteViews, reminder: DateReminder?) {
             val dark = isWidgetDark(context)
             // The widget has only two appearances: Light and pure black.
@@ -618,6 +673,11 @@ open class DateReminderWidget : AppWidgetProvider() {
             views.setTextColor(R.id.widget_countdown, foreground)
             views.setTextColor(R.id.widget_total_days, if (dark) Color.rgb(189, 189, 189) else Color.rgb(90, 90, 90))
             views.setTextColor(R.id.widget_weekday, if (dark) Color.rgb(189, 189, 189) else Color.rgb(90, 90, 90))
+            // "2026 ends in" caption (Year Progress, wide and row layouts): follow the app's theme, not the phone's.
+            views.setTextColor(R.id.widget_year_ends_label, if (dark) Color.rgb(189, 189, 189) else Color.rgb(90, 90, 90))
+            // Empty-state lines (nothing chosen / reminder not found).
+            views.setTextColor(R.id.widget_empty_label, if (dark) Color.rgb(189, 189, 189) else Color.rgb(90, 90, 90))
+            views.setTextColor(R.id.widget_empty_title, foreground)
         }
 
         /**
@@ -742,6 +802,7 @@ open class DateReminderWidget : AppWidgetProvider() {
             val rowWidth = if (isRow) widgetWidth(context, manager, appWidgetId) else WidgetWidth.COMPACT
             val hasSelection = reminder != null || isYearProgress
 
+            resetEmptyState(context, views, layoutId)
             applyWidgetPalette(context, views, reminder)
             views.setViewVisibility(R.id.widget_ring, if (hasSelection) android.view.View.VISIBLE else android.view.View.GONE)
             if (hasSelection) {
@@ -809,24 +870,10 @@ open class DateReminderWidget : AppWidgetProvider() {
                     }
                 }
                 reminder == null && selectedId == null -> {
-                    views.setViewVisibility(R.id.widget_label, android.view.View.GONE)
-                    views.setTextViewText(R.id.widget_label, "")
-                    views.setTextViewText(R.id.widget_title, "Choose a reminder")
-                    views.setTextViewText(R.id.widget_date, "Tap this widget to select one")
-                    views.setTextViewText(R.id.widget_countdown, "Select reminder")
-                    views.setTextViewText(R.id.widget_total_days, "")
-                    views.setViewVisibility(R.id.widget_small_days, android.view.View.GONE)
-                    views.setTextViewText(R.id.widget_weekday, "")
+                    showEmptyState(views, "Tap to configure", "Choose a reminder")
                 }
                 reminder == null -> {
-                    views.setViewVisibility(R.id.widget_label, android.view.View.GONE)
-                    views.setTextViewText(R.id.widget_label, "")
-                    views.setTextViewText(R.id.widget_title, "Reminder not found")
-                    views.setTextViewText(R.id.widget_date, "It may have been deleted")
-                    views.setTextViewText(R.id.widget_countdown, "Choose another reminder")
-                    views.setTextViewText(R.id.widget_total_days, "")
-                    views.setViewVisibility(R.id.widget_small_days, android.view.View.GONE)
-                    views.setTextViewText(R.id.widget_weekday, "")
+                    showEmptyState(views, "Reminder not found", "Choose another")
                 }
                 else -> {
                     // Configured widgets use a clean title-first hierarchy with no
