@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.44.4
+
+### Fixes
+- The resizable widget can now be made bigger, because launchers like Kvaesitso stopped it from growing enough to show the full information.
+
 ## 3.44.3
 
 ### Improvements

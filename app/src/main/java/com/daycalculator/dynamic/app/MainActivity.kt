@@ -4008,6 +4008,11 @@ private fun AboutDialog(darkTheme: Boolean, onDismiss: () -> Unit, onOpenChangel
 @Composable
 private fun ChangelogScreen() {
     val entries = listOf(
+        "3.44.4" to listOf(
+            "Fixes" to listOf(
+                "The resizable widget can now be made bigger, because launchers like Kvaesitso stopped it from growing enough to show the full information."
+            )
+        ),
         "3.44.3" to listOf(
             "Improvements" to listOf(
                 "Cleaner Saved Tracker and reminder cards.",
