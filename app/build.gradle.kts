@@ -30,8 +30,8 @@ android {
         applicationId = "com.daycalculator.dynamic.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 86
-        versionName = "3.44.4"
+        versionCode = 87
+        versionName = "3.44.5"
     }
 
     flavorDimensions += "distribution"

@@ -65,6 +65,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -225,6 +228,21 @@ internal object TodoStore {
         val items = load(context)
         items.filter { it.id == id }.forEach { t -> t.reminderId?.let { TodoReminders.remove(context, it) } }
         write(context, items.filterNot { it.id == id })
+    }
+
+    /** Puts a deleted task back at its old position, together with its reminder (used by Undo). */
+    fun restore(context: Context, item: TodoItem, index: Int, reminder: DateReminder?) {
+        val items = load(context).toMutableList()
+        if (items.any { it.id == item.id }) return
+        items.add(index.coerceIn(0, items.size), item)
+        if (reminder != null) {
+            val all = (ReminderStore.load(context).filterNot { it.id == reminder.id } + reminder)
+                .sortedWith(compareBy<DateReminder> { it.date }.thenBy { it.time })
+            ReminderStore.save(context, all)
+            ReminderScheduler.schedule(context, reminder)
+            DateReminderWidget.updateAll(context)
+        }
+        write(context, items)
     }
 
     fun clearCompleted(context: Context) {
@@ -524,13 +542,27 @@ private class TodoRemoteViewsFactory(private val context: Context, private val w
 /* -------------------------------------------------------------------------- */
 
 @Composable
-internal fun TodoScreen(scrollState: ScrollState? = null) {
+internal fun TodoScreen(
+    scrollState: ScrollState? = null,
+    snackbarHost: androidx.compose.material3.SnackbarHostState? = null,
+    focusAddBox: Boolean = false,
+    onFocusAddBoxHandled: () -> Unit = {}
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var items by remember { mutableStateOf(TodoStore.load(context)) }
     var newText by rememberSaveable { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
-    // Task waiting for the user to confirm its deletion.
-    var deleteCandidate by remember { mutableStateOf<TodoItem?>(null) }
+    val addBoxFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // The "New to-do" launcher shortcut lands here: put the cursor in the add box and open the keyboard.
+    LaunchedEffect(focusAddBox) {
+        if (focusAddBox) {
+            kotlinx.coroutines.delay(350L)
+            runCatching { addBoxFocus.requestFocus() }
+            keyboard?.show()
+            onFocusAddBoxHandled()
+        }
+    }
 
     var reminderVersion by remember { mutableIntStateOf(0) }
     fun refresh() { items = TodoStore.load(context); reminderVersion++ }
@@ -562,6 +594,27 @@ internal fun TodoScreen(scrollState: ScrollState? = null) {
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+
+    // Delete right away and offer Undo, which puts the task (and its reminder) back where it was.
+    fun deleteWithUndo(task: TodoItem) {
+        val index = TodoStore.load(context).indexOfFirst { it.id == task.id }
+        val reminder = TodoReminders.get(context, task)
+        TodoStore.delete(context, task.id)
+        refresh()
+        val host = snackbarHost ?: return
+        scope.launch {
+            host.currentSnackbarData?.dismiss()
+            val result = host.showSnackbar(
+                message = "Task deleted",
+                actionLabel = "Undo",
+                duration = androidx.compose.material3.SnackbarDuration.Long
+            )
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                TodoStore.restore(context, task, index, reminder)
+                refresh()
+            }
+        }
+    }
     val openIds = open.map { it.id }
     val currentOpenIds by rememberUpdatedState(openIds)
     val rowHeights = remember { mutableStateMapOf<Long, Int>() }
@@ -663,7 +716,7 @@ internal fun TodoScreen(scrollState: ScrollState? = null) {
         OutlinedTextField(
             value = newText,
             onValueChange = { newText = it },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).focusRequester(addBoxFocus),
             placeholder = { Text("Add a task") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -750,7 +803,7 @@ internal fun TodoScreen(scrollState: ScrollState? = null) {
                         reminder = item.reminderId?.let { reminderById[it] },
                         onToggle = { if (clickAllowed()) { TodoStore.toggle(context, item.id); refresh() } },
                         onEdit = { if (clickAllowed()) TodoWidget.openEditor(context, item.id) },
-                        onDelete = { if (clickAllowed()) deleteCandidate = item }
+                        onDelete = { if (clickAllowed()) deleteWithUndo(item) }
                     )
                 }
             }
@@ -771,31 +824,10 @@ internal fun TodoScreen(scrollState: ScrollState? = null) {
                     item = item,
                     onToggle = { if (clickAllowed()) { TodoStore.toggle(context, item.id); refresh() } },
                     onEdit = { if (clickAllowed()) TodoWidget.openEditor(context, item.id) },
-                    onDelete = { if (clickAllowed()) deleteCandidate = item }
+                    onDelete = { if (clickAllowed()) deleteWithUndo(item) }
                 )
             }
         }
-    }
-
-    deleteCandidate?.let { task ->
-        AlertDialog(
-            onDismissRequest = { deleteCandidate = null },
-            title = { Text("Delete task?") },
-            text = {
-                Text(
-                    "\"${task.text}\" will be permanently deleted." +
-                        if (task.reminderId != null) " Its reminder will be removed too." else ""
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    TodoStore.delete(context, task.id)
-                    deleteCandidate = null
-                    refresh()
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { deleteCandidate = null }) { Text("Cancel") } }
-        )
     }
 
     if (confirmClear) {

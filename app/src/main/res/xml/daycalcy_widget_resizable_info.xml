@@ -10,7 +10,7 @@
     android:targetCellHeight="2"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="0"
-    android:initialLayout="@layout/widget_date_reminder_small"
+    android:initialLayout="@layout/widget_loading"
     android:previewLayout="@layout/widget_preview_reminder"
     android:previewImage="@drawable/widget_preview_reminder"
     android:widgetCategory="home_screen"

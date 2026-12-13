@@ -396,7 +396,9 @@ internal object ReminderScheduler {
             requestCode,
             Intent(context, DateReminderReceiver::class.java).apply {
                 this.action = action
-                putExtra("completed_year", target.year - 1)
+                // The year that is ending: the 31 Dec alarm closes target.year itself,
+                // the 1 Jan alarm closes the year before it.
+                putExtra("completed_year", if (action == YEAR_END_ACTION) target.year else target.year - 1)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -552,7 +554,7 @@ internal class DateReminderReceiver : BroadcastReceiver() {
                 return
             }
             "com.daycalculator.dynamic.app.YEAR_END" -> {
-                val completedYear = intent.getIntExtra("completed_year", LocalDate.now().year - 1)
+                val completedYear = intent.getIntExtra("completed_year", LocalDate.now().year)
                 postYearEndNotification(context, completedYear)
                 ReminderScheduler.scheduleYearProgressNotifications(context)
                 return
@@ -699,8 +701,8 @@ internal class DateReminderReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, ReminderScheduler.channelId())
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("$year is complete")
-            .setContentText("$total / $total days")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$total / $total days\n$message\nWelcome to the new year."))
+            .setContentText("$total of $total days done")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$total of $total days done\n$message"))
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -727,8 +729,8 @@ internal class DateReminderReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, ReminderScheduler.channelId())
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Welcome, $year")
-            .setContentText("Day 1 / $total")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Day 1 / $total\n$message"))
+            .setContentText("Day 1 of $total")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Day 1 of $total\n$message"))
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

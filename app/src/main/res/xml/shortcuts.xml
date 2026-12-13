@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_todo"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_todo"
+        android:shortcutShortLabel="@string/shortcut_new_todo"
+        android:shortcutLongLabel="@string/shortcut_new_todo_long">
+        <intent
+            android:action="com.daycalculator.dynamic.app.NEW_TODO"
+            android:targetPackage="com.daycalculator.dynamic.app"
+            android:targetClass="com.daycalculator.dynamic.app.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="new_reminder"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_reminder"
+        android:shortcutShortLabel="@string/shortcut_new_reminder"
+        android:shortcutLongLabel="@string/shortcut_new_reminder_long">
+        <intent
+            android:action="com.daycalculator.dynamic.app.NEW_REMINDER"
+            android:targetPackage="com.daycalculator.dynamic.app"
+            android:targetClass="com.daycalculator.dynamic.app.MainActivity" />
+    </shortcut>
+</shortcuts>

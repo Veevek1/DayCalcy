@@ -6,4 +6,8 @@
     <string name="reminder_widget_description">Shows a date reminder or a saved tracker</string>
     <string name="todo_widget_description">Your to-do list</string>
     <string name="wide_reminder_widget_description">Wide widget for a date reminder or a saved tracker</string>
+    <string name="shortcut_new_todo">New to-do</string>
+    <string name="shortcut_new_todo_long">Add a new to-do</string>
+    <string name="shortcut_new_reminder">New reminder</string>
+    <string name="shortcut_new_reminder_long">Add a new date reminder</string>
 </resources>

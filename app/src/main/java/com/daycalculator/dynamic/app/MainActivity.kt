@@ -72,6 +72,7 @@ import java.time.temporal.WeekFields
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.ColorFilter
@@ -83,6 +84,8 @@ class MainActivity : ComponentActivity() {
     private var openReminderRequest by mutableStateOf(false)
     private var openTrackersRequest by mutableStateOf(false)
     private var openTodosRequest by mutableStateOf(false)
+    private var openNewReminderRequest by mutableStateOf(false)
+    private var focusNewTodoRequest by mutableStateOf(false)
     private var widgetConfigId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var configuringTrackerWidget: Boolean = false
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -120,8 +123,14 @@ class MainActivity : ComponentActivity() {
         TrackerWidgetProvider.updateAll(this)
         openReminderRequest = intent.getBooleanExtra(EXTRA_OPEN_REMINDER, false) ||
             intent.getBooleanExtra(EXTRA_OPEN_YEAR_PROGRESS, false)
+        // The launcher shortcuts only act on a fresh start. After a rotation, a theme change or the
+        // restore screen's reload the same intent comes back and must not jump to the screen again.
+        val freshStart = savedInstanceState == null
+        openNewReminderRequest = freshStart && intent.action == ACTION_NEW_REMINDER
         openTrackersRequest = intent.getBooleanExtra(EXTRA_OPEN_TRACKERS, false)
-        openTodosRequest = intent.getBooleanExtra(EXTRA_OPEN_TODOS, false)
+        openTodosRequest = intent.getBooleanExtra(EXTRA_OPEN_TODOS, false) ||
+            (freshStart && intent.action == ACTION_NEW_TODO)
+        focusNewTodoRequest = freshStart && intent.action == ACTION_NEW_TODO
         setContent {
             DayCalculatorApp(
                 openReminder = openReminderRequest,
@@ -129,7 +138,11 @@ class MainActivity : ComponentActivity() {
                 openTrackers = openTrackersRequest,
                 onOpenTrackersHandled = { openTrackersRequest = false },
                 openTodos = openTodosRequest,
-                onOpenTodosHandled = { openTodosRequest = false }
+                onOpenTodosHandled = { openTodosRequest = false },
+                focusNewTodo = focusNewTodoRequest,
+                onFocusNewTodoHandled = { focusNewTodoRequest = false },
+                openNewReminder = openNewReminderRequest,
+                onOpenNewReminderHandled = { openNewReminderRequest = false }
             )
         }
     }
@@ -165,11 +178,22 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_TODOS, false)) {
             openTodosRequest = true
         }
+        if (intent.action == ACTION_NEW_REMINDER) {
+            openNewReminderRequest = true
+        }
+        if (intent.action == ACTION_NEW_TODO) {
+            openTodosRequest = true
+            focusNewTodoRequest = true
+        }
     }
 
     companion object {
         const val EXTRA_OPEN_TRACKERS = "daycalcy_open_trackers"
         const val EXTRA_OPEN_TODOS = "daycalcy_open_todos"
+        /** Used by the "New reminder" launcher shortcut. */
+        const val ACTION_NEW_REMINDER = "com.daycalculator.dynamic.app.NEW_REMINDER"
+        /** Used by the "New to-do" launcher shortcut. */
+        const val ACTION_NEW_TODO = "com.daycalculator.dynamic.app.NEW_TODO"
     }
 
     private fun isTrackerWidget(widgetId: Int, intent: Intent?): Boolean {
@@ -808,7 +832,11 @@ fun DayCalculatorApp(
     openTrackers: Boolean = false,
     onOpenTrackersHandled: () -> Unit = {},
     openTodos: Boolean = false,
-    onOpenTodosHandled: () -> Unit = {}
+    onOpenTodosHandled: () -> Unit = {},
+    openNewReminder: Boolean = false,
+    onOpenNewReminderHandled: () -> Unit = {},
+    focusNewTodo: Boolean = false,
+    onFocusNewTodoHandled: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var themeMode by remember { mutableStateOf(loadThemeMode(context)) }
@@ -816,6 +844,10 @@ fun DayCalculatorApp(
     var holidays by remember { mutableStateOf(loadHolidays(context)) }
     var showHolidaySettings by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
+    var showBackup by rememberSaveable { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    var startNewReminderForm by remember { mutableStateOf(false) }
+    var startTodoFocus by remember { mutableStateOf(false) }
     var returnToAboutFromChangelog by rememberSaveable { mutableStateOf(false) }
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
     var darkVariantRefresh by rememberSaveable { mutableStateOf(0) }
@@ -856,6 +888,26 @@ fun DayCalculatorApp(
             toolScrollStates[MainTab.REMINDER] = ScrollState(0)
             selectedTool = MainTab.REMINDER
             onOpenReminderHandled()
+        }
+    }
+    // After a backup restore the app reloads itself; say what was restored once it is back.
+    LaunchedEffect(Unit) {
+        DayCalcyBackup.takePendingNotice(context)?.let {
+            snackbarHostState.showSnackbar(message = it, duration = SnackbarDuration.Long)
+        }
+    }
+    LaunchedEffect(focusNewTodo) {
+        if (focusNewTodo) {
+            startTodoFocus = true
+            onFocusNewTodoHandled()
+        }
+    }
+    LaunchedEffect(openNewReminder) {
+        if (openNewReminder) {
+            toolScrollStates[MainTab.REMINDER] = ScrollState(0)
+            selectedTool = MainTab.REMINDER
+            startNewReminderForm = true
+            onOpenNewReminderHandled()
         }
     }
     LaunchedEffect(openTrackers) {
@@ -937,6 +989,18 @@ fun DayCalculatorApp(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.statusBars,
+            snackbarHost = {
+                SnackbarHost(snackbarHostState, modifier = Modifier.navigationBarsPadding()) { data ->
+                    // Same grey surfaces, text colour and rounded corners as the app's dialogs and cards.
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        actionColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
             topBar = {
                 // Keep the app bar background outside the Material3 top-app-bar color
                 // animation. This prevents the brief gray/white flash seen during
@@ -954,6 +1018,22 @@ fun DayCalculatorApp(
                                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
                                 GlyphIcon(GlyphKind.BACK, size = 24.dp, stroke = 1.6.dp)
+                            }
+                        } else {
+                            // Home screen only: backup and restore, level with the three dots.
+                            IconButton(
+                                onClick = {
+                                    menuExpanded = false
+                                    showBackup = true
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = BackupIconVector,
+                                    contentDescription = "Backup",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(24.dp)
+                                )
                             }
                         }
                     },
@@ -1169,7 +1249,10 @@ fun DayCalculatorApp(
                         MainTab.REMINDER -> DateReminderScreen(
                             darkTheme = darkTheme,
                             initialReminderId = calendarReminderId,
-                            onInitialReminderHandled = { calendarReminderId = null }
+                            onInitialReminderHandled = { calendarReminderId = null },
+                            startNewForm = startNewReminderForm,
+                            onNewFormHandled = { startNewReminderForm = false },
+                            snackbarHost = snackbarHostState
                         )
                         MainTab.CALENDAR -> CalendarScreen(
                             month = calendarMonth,
@@ -1242,7 +1325,12 @@ fun DayCalculatorApp(
                             toolScrollStates[targetTool] = ScrollState(0)
                             selectedTool = targetTool
                         })
-                        MainTab.TODOS -> TodoScreen(scrollState = contentScrollState)
+                        MainTab.TODOS -> TodoScreen(
+                            scrollState = contentScrollState,
+                            snackbarHost = snackbarHostState,
+                            focusAddBox = startTodoFocus,
+                            onFocusAddBoxHandled = { startTodoFocus = false }
+                        )
                         MainTab.CHANGELOG -> ChangelogScreen()
                         null -> Unit
                     }
@@ -1255,6 +1343,10 @@ fun DayCalculatorApp(
                 // turning the transparent navigation area into a separate bar.
                 Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
+        }
+
+        if (showBackup) {
+            BackupDialog(onDismiss = { showBackup = false })
         }
 
         if (showAbout) {
@@ -2790,7 +2882,10 @@ internal fun repeatHelpText(repeat: ReminderRepeat, interval: Int = 1): String? 
 private fun DateReminderScreen(
     darkTheme: Boolean,
     initialReminderId: String? = null,
-    onInitialReminderHandled: () -> Unit = {}
+    onInitialReminderHandled: () -> Unit = {},
+    startNewForm: Boolean = false,
+    onNewFormHandled: () -> Unit = {},
+    snackbarHost: SnackbarHostState? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val activity = context as? MainActivity
@@ -2809,6 +2904,7 @@ private fun DateReminderScreen(
     val intervalValue: Int? = if (customRepeat && repeat != ReminderRepeat.NONE) intervalText.toIntOrNull()?.takeIf { it in 1..99 } else 1
     var showRepeatMenu by remember { mutableStateOf(false) }
     var showUnitMenu by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var showForm by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var showTimePicker by rememberSaveable { mutableStateOf(false) }
@@ -2845,6 +2941,13 @@ private fun DateReminderScreen(
         intervalText = reminder.interval.toString()
         editingId = reminder.id
         showForm = true
+    }
+
+    LaunchedEffect(startNewForm) {
+        if (startNewForm) {
+            openAddForm()
+            onNewFormHandled()
+        }
     }
 
     LaunchedEffect(initialReminderId, reminders) {
@@ -3015,10 +3118,28 @@ private fun DateReminderScreen(
                     Column(horizontalAlignment = Alignment.End) {
                         TextButton(onClick = { openEditForm(reminder) }) { Text("Edit") }
                         TextButton(onClick = {
-                            ReminderScheduler.cancel(context, reminder.id)
-                            reminders = reminders.filterNot { it.id == reminder.id }
+                            val removed = reminder
+                            ReminderScheduler.cancel(context, removed.id)
+                            reminders = reminders.filterNot { it.id == removed.id }
                             ReminderStore.save(context, reminders)
                             DateReminderWidget.updateAll(context)
+                            snackbarHost?.let { host ->
+                                scope.launch {
+                                    host.currentSnackbarData?.dismiss()
+                                    val result = host.showSnackbar(
+                                        message = "Reminder deleted",
+                                        actionLabel = "Undo",
+                                        duration = SnackbarDuration.Long
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        reminders = (reminders.filterNot { it.id == removed.id } + removed)
+                                            .sortedWith(compareBy<DateReminder> { it.date }.thenBy { it.time })
+                                        ReminderStore.save(context, reminders)
+                                        ReminderScheduler.schedule(context, removed)
+                                        DateReminderWidget.updateAll(context)
+                                    }
+                                }
+                            }
                         }) { Text("Delete") }
                     }
                 }
@@ -4008,6 +4129,21 @@ private fun AboutDialog(darkTheme: Boolean, onDismiss: () -> Unit, onOpenChangel
 @Composable
 private fun ChangelogScreen() {
     val entries = listOf(
+        "3.44.5" to listOf(
+            "New" to listOf(
+                "Long-press the app icon for New to-do and New reminder shortcuts.",
+                "Backup: save your reminders, to-dos, saved trackers and history to a file, and restore them later by merging or replacing."
+            ),
+            "Improvements" to listOf(
+                "Deleting a to-do or a reminder now shows Undo (to-dos no longer ask first).",
+                "Widgets show Loading... while they start after an update, instead of a placeholder.",
+                "Clearer wording in the year-end and New Year notifications."
+            ),
+            "Fixes" to listOf(
+                "Tracker widgets no longer pick the wrong tracker after restoring a backup on a new phone.",
+                "The year-end notification now shows the year that is ending (2026 on 31 Dec 2026), not the year before it."
+            )
+        ),
         "3.44.4" to listOf(
             "Fixes" to listOf(
                 "The resizable widget can now be made bigger, because launchers like Kvaesitso stopped it from growing enough to show the full information."

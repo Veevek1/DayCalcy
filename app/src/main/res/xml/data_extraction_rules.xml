@@ -3,8 +3,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="date_reminder_widgets.xml" />
+        <exclude domain="sharedpref" path="daycalcy_tracker_widget_instances.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="date_reminder_widgets.xml" />
+        <exclude domain="sharedpref" path="daycalcy_tracker_widget_instances.xml" />
     </device-transfer>
 </data-extraction-rules>

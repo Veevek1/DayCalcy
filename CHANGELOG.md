@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.44.5
+
+### New
+- Long-press the app icon for New to-do and New reminder shortcuts.
+- Backup: save your reminders, to-dos, saved trackers and history to a file, and restore them later by merging or replacing.
+
+### Improvements
+- Deleting a to-do or a reminder now shows Undo (to-dos no longer ask first).
+- Widgets show Loading... while they start after an update, instead of a placeholder like "Choose a reminder" or "0 TO-DOS".
+- Clearer wording in the year-end and New Year notifications.
+
+### Fixes
+- Tracker widgets no longer pick the wrong tracker after restoring a backup on a new phone.
+- The year-end notification now shows the year that is ending (2026 on 31 Dec 2026), not the year before it.
+
 ## 3.44.4
 
 ### Fixes
